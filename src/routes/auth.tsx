@@ -38,7 +38,15 @@ function AuthPage() {
   async function google() {
     setLoading(true);
     const result = await lovable.auth.signInWithOAuth("google", { redirect_uri: `${window.location.origin}/auth` });
-    if (result.error) { setLoading(false); toast.error("Não foi possível entrar com o Google."); return; }
+    if (result.error) {
+      setLoading(false);
+      const msg = result.error.message ?? "";
+      if (/popup was blocked/i.test(msg)) toast.error("O navegador bloqueou a janela do Google. Permita pop-ups ou abra o app em uma nova aba.");
+      else if (/cancelled/i.test(msg)) toast("Login com o Google cancelado.");
+      else if (/preview mode/i.test(msg)) toast.error("No modo de visualização, abra o app em uma nova aba para entrar com o Google.");
+      else toast.error(`Não foi possível entrar com o Google. ${msg}`.trim());
+      return;
+    }
     if (result.redirected) return;
     navigate({ to: "/inicio" });
   }
