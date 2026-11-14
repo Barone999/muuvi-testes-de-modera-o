@@ -224,3 +224,11 @@ Nenhum SQL foi executado. Nenhum banco foi alterado.
 4. Confirmar que publicar, curtir, comentar e denunciar continuam funcionando com os grants por coluna.
 5. URLs assinadas de imagens já emitidas continuam válidas até expirar.
 6. A mensagem "Uma conta administradora não pode perder o acesso à moderação" na RPC de equipe ficou redundante com a herança; decidir se a trava continua.
+
+## Etapa 2 — correções da proposta (14/11/2026)
+
+- `is_community_staff()` agora não tem parâmetros e consulta somente `auth.uid()`; todas as policies e a RPC `moderate_community_post` usam a nova assinatura. A antiga `is_community_staff(uuid)` é revogada e removida (sem CASCADE) ao final da proposta, via `to_regprocedure`.
+- Policy `own report ins` recriada: novas denúncias só em posts `visible`, sem exceção por papel.
+- Pendências em PostgreSQL isolado: confirmar ausência de outras policies de INSERT permissivas em `post_reports` (OR); confirmar que o DROP não encontra dependências fora desta proposta; confirmar que a assinatura antiga deixa de aparecer no schema do PostgREST após recarregar o cache.
+
+Nenhum SQL foi executado.

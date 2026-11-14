@@ -8,12 +8,14 @@
 -- set_config/current_setting e o trigger enforce_community_moderation_fields.
 --
 -- Diferenças em relação a essa base:
---   1. Nova função public.is_community_staff(uuid): moderadora OU administradora.
+--   1. Nova função public.is_community_staff() sem parâmetros (usa auth.uid()):
+--      moderadora OU administradora. A assinatura antiga (uuid) é revogada e removida.
 --   2. RPC moderate_community_post e todas as policies de revisão usam essa função.
 --   3. set_community_moderator e a leitura da equipe continuam exclusivas de
 --      community_admins.
 --   4. Comentários e curtidas só são aceitos em publicações 'visible',
 --      sem exceção para nenhum papel.
+--   5. Novas denúncias só são aceitas em publicações 'visible'.
 --
 -- A migração histórica não foi alterada. Este arquivo fica fora de
 -- supabase/migrations/ e drizzle/migrations/ para não ser aplicado por engano.
@@ -54,22 +56,24 @@ create policy "admins can read own membership"
 -- Equipe de moderação = moderadoras OU administradoras.
 -- Administradoras herdam automaticamente todas as permissões de moderação,
 -- sem precisar de uma linha em community_moderators.
--- SECURITY DEFINER evita recursão de RLS; consulta apenas o próprio usuário.
-create or replace function public.is_community_staff(_user_id uuid)
+-- Sem parâmetros: consulta EXCLUSIVAMENTE a identidade da sessão (auth.uid()),
+-- para que nenhuma usuária descubra o papel de outra conta.
+-- SECURITY DEFINER evita recursão de RLS.
+create or replace function public.is_community_staff()
 returns boolean
 language sql
 stable
 security definer
 set search_path = public
 as $$
-  select _user_id is not null and (
-    exists (select 1 from public.community_moderators m where m.user_id = _user_id)
-    or exists (select 1 from public.community_admins a where a.user_id = _user_id)
+  select auth.uid() is not null and (
+    exists (select 1 from public.community_moderators m where m.user_id = auth.uid())
+    or exists (select 1 from public.community_admins a where a.user_id = auth.uid())
   )
 $$;
 
-revoke all on function public.is_community_staff(uuid) from public, anon;
-grant execute on function public.is_community_staff(uuid) to authenticated;
+revoke all on function public.is_community_staff() from public, anon;
+grant execute on function public.is_community_staff() to authenticated;
 
 drop policy if exists "admins can read moderator roster" on public.community_moderators;
 create policy "admins can read moderator roster"
@@ -99,7 +103,7 @@ drop policy if exists "moderators can read moderation history" on public.moderat
 create policy "moderators can read moderation history"
   on public.moderation_actions
   for select to authenticated
-  using (public.is_community_staff(auth.uid()));
+  using (public.is_community_staff());
 
 alter table public.posts
   add column if not exists moderation_status text not null default 'visible'
@@ -136,7 +140,7 @@ create policy "read posts"
   on public.posts for select to authenticated
   using (
     moderation_status = 'visible'
-    or public.is_community_staff(auth.uid())
+    or public.is_community_staff()
   );
 
 -- Preserve post records: remove the existing owner-delete policy so ordinary clients
@@ -154,7 +158,7 @@ create policy "read comments"
       where p.id = post_comments.post_id
         and (
           p.moderation_status = 'visible'
-          or public.is_community_staff(auth.uid())
+          or public.is_community_staff()
         )
     )
   );
@@ -168,7 +172,7 @@ create policy "read likes"
       where p.id = post_likes.post_id
         and (
           p.moderation_status = 'visible'
-          or public.is_community_staff(auth.uid())
+          or public.is_community_staff()
         )
     )
   );
@@ -210,7 +214,7 @@ create policy "post images read auth"
       where p.image_path = storage.objects.name
         and (
           p.moderation_status = 'visible'
-          or public.is_community_staff(auth.uid())
+          or public.is_community_staff()
         )
     )
   );
@@ -219,7 +223,21 @@ create policy "post images read auth"
 drop policy if exists "moderators can read reports" on public.post_reports;
 create policy "moderators can read reports"
   on public.post_reports for select to authenticated
-  using (public.is_community_staff(auth.uid()));
+  using (public.is_community_staff());
+
+-- Novas denúncias somente para publicações visíveis (hidden/removed ou qualquer
+-- outro estado são rejeitados no servidor, para todos os papéis).
+drop policy if exists "own report ins" on public.post_reports;
+create policy "own report ins"
+  on public.post_reports for insert to authenticated
+  with check (
+    auth.uid() = user_id
+    and exists (
+      select 1 from public.posts p
+      where p.id = post_reports.post_id
+        and p.moderation_status = 'visible'
+    )
+  );
 
 -- Moderation changes must go through this RPC. Clients cannot directly update moderation columns
 -- or insert audit records. The function validates moderator membership on every invocation.
@@ -240,7 +258,7 @@ declare
   v_action_id uuid;
   v_reports_affected integer := 0;
 begin
-  if auth.uid() is null or not public.is_community_staff(auth.uid()) then
+  if auth.uid() is null or not public.is_community_staff() then
     raise exception 'Acesso restrito à moderação.' using errcode = '42501';
   end if;
 
@@ -363,5 +381,18 @@ revoke insert, update, delete, truncate, references, trigger on public.post_repo
 grant insert (post_id, user_id, reason) on public.post_reports to authenticated;
 
 -- No client write access to moderation/audit columns is granted.
+
+-- Remove a assinatura legada is_community_staff(uuid). No PostgreSQL as duas
+-- assinaturas coexistiriam; sem este bloco a antiga continuaria exposta via PostgREST.
+-- Todas as policies/RPCs acima já foram recriadas usando a versão sem parâmetros,
+-- então o DROP sem CASCADE falha (e aborta a transação) se restar alguma dependência.
+do $legacy$
+begin
+  if to_regprocedure('public.is_community_staff(uuid)') is not null then
+    revoke all on function public.is_community_staff(uuid) from public, anon, authenticated;
+    drop function public.is_community_staff(uuid);
+  end if;
+end
+$legacy$;
 
 commit;
