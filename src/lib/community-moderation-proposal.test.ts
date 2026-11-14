@@ -126,10 +126,10 @@ describe("proposta de moderação — contrato de segurança", () => {
   });
 
   it("nenhuma policy ou RPC chama is_community_staff com argumento", () => {
-    const calls = [...code.matchAll(/is_community_staff\(([^)]*)\)/gi)].map((m) => m[1].trim());
+    const calls = [...code.matchAll(/is_community_staff\(([^)]*)\)/gi)].map((m) => (m[1] ?? "").trim());
     const outsideLegacy = [
       ...code.replace(legacyBlock, "").matchAll(/is_community_staff\(([^)]*)\)/gi),
-    ].map((m) => m[1].trim());
+    ].map((m) => (m[1] ?? "").trim());
     expect(calls.length).toBeGreaterThan(8);
     expect(outsideLegacy.every((a) => a === "")).toBe(true);
   });
